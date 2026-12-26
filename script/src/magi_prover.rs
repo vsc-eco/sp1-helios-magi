@@ -417,15 +417,17 @@ impl MagiZkProver {
         })
     }
 
-    /// Prove the light-client update from `head` (the verifier's last proven
-    /// beacon slot) to the latest finalized checkpoint. `None` when there is
-    /// nothing new to prove. `trusted_committee` is the verifier's stored sync
+    /// Prove the light-client update from `head` to the latest finalized
+    /// checkpoint. `None` when there is nothing new to prove, that is nothing
+    /// past `stored_head`, the verifier's last proven beacon slot (`head` may be
+    /// an earlier one). `trusted_committee` is the verifier's stored sync
     /// committee hash for period(head); `paid` counts every proof the Prover
     /// Network returns, before anything here can still fail.
     pub async fn prove_header_update(
         &self,
         client: &Inner<MainnetConsensusSpec, HttpRpc>,
         head: u64,
+        stored_head: u64,
         trusted_committee: B256,
         paid: &std::sync::atomic::AtomicU64,
     ) -> Result<Option<SP1ProofWithPublicValues>> {
@@ -489,8 +491,8 @@ impl MagiZkProver {
             .map_err(|e| anyhow::anyhow!("get_finality_update failed: {e}"))?;
 
         let latest_block = finality_update.finalized_header().beacon().slot;
-        if latest_block <= head {
-            info!("Already up to date at slot {head}. Nothing to prove.");
+        if latest_block <= stored_head {
+            info!("Already up to date at slot {stored_head}. Nothing to prove.");
             return Ok(None);
         } else if !latest_block.is_multiple_of(32) {
             info!("Non-checkpoint slot {latest_block}. Skipping.");

@@ -171,3 +171,16 @@ async fn execution_header_drops_poisoned_next_sync_committee() {
         "execution-header output did not commit a receipts root"
     );
 }
+
+/// The verifier stores each period's committee by this hash, and a new program
+/// must start from the one the old program left. A program that hashes a
+/// committee in another way could not take over: no proof would be accepted.
+#[test]
+fn the_committee_hash_form_never_changes() {
+    let inputs: ProofInputs =
+        serde_cbor::from_slice(FIXTURE).expect("failed to deserialize fixture");
+    assert_eq!(
+        inputs.store.current_sync_committee.tree_hash_root().to_string(),
+        "0xafc7bbf4402cc3ffda3aa76d62d6d0cbba6da6684ccd36a2c2bb6634ab24394d"
+    );
+}

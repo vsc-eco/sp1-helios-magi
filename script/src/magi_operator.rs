@@ -227,6 +227,13 @@ pub fn parse_verifier_state(state: &HashMap<String, Option<String>>) -> Result<V
 /// Beacon chain slot length in seconds.
 const SECONDS_PER_SLOT: u64 = 12;
 
+/// The checkpoint slot before `start`, at most 8 epochs below the verifier's
+/// head and in its sync-committee period.
+pub fn earlier_start(head: u64, start: u64) -> Option<u64> {
+    let earlier = start.checked_sub(1)? / 32 * 32;
+    (earlier / SLOTS_PER_SYNC_PERIOD == head / SLOTS_PER_SYNC_PERIOD && head - earlier <= 8 * 32).then_some(earlier)
+}
+
 /// How old the verifier's beacon head is, in seconds, when that is over
 /// `max_age` (zero disables the check). A proof continues from the stored head
 /// and trusts that head's sync committee, whose members may since have exited
@@ -477,10 +484,25 @@ impl MagiOperator {
             );
         }
         let committee = self.trusted_committee(st.beacon_head).await?;
-        let client = get_client(Some(st.beacon_head), &self.consensus_rpc, self.chain_id).await?;
+        // Anybody's proof can leave the head at a checkpoint no beacon API serves
+        // a bootstrap for (BOOTSTRAP-1). The verifier takes a proof from any slot
+        // of the head's committee period, so start at an earlier checkpoint then.
+        let mut start = st.beacon_head;
+        let client = loop {
+            match get_client(Some(start), &self.consensus_rpc, self.chain_id).await {
+                Ok(client) => break client,
+                Err(e) => match earlier_start(st.beacon_head, start) {
+                    Some(earlier) => {
+                        warn!("no bootstrap at slot {start}: {e:#}; trying slot {earlier}");
+                        start = earlier;
+                    }
+                    None => return Err(e),
+                },
+            }
+        };
         let Some(proof) = self
             .prover
-            .prove_header_update(&client, st.beacon_head, committee, &self.proofs_paid)
+            .prove_header_update(&client, start, st.beacon_head, committee, &self.proofs_paid)
             .await?
         else {
             return Ok(Step::Idle);
@@ -522,6 +544,16 @@ impl MagiOperator {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_earlier_start_stays_in_the_heads_period() {
+        assert_eq!(earlier_start(8192 + 64, 8192 + 64), Some(8192 + 32));
+        assert_eq!(earlier_start(8192 + 63, 8192 + 63), Some(8192 + 32)); // a missed first slot
+        assert_eq!(earlier_start(8192 + 64, 8192 + 32), Some(8192));
+        assert_eq!(earlier_start(8192 + 64, 8192), None); // the period before
+        assert_eq!(earlier_start(9216, 9216 - 256), None); // 8 epochs are enough
+        assert_eq!(earlier_start(0, 0), None);
+    }
 
     #[test]
     fn i23_no_proof_without_the_rc_to_submit_it() {
