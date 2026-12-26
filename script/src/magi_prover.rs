@@ -5,6 +5,7 @@
 
 use crate::execution::ExecutionRpc;
 use crate::get_updates;
+use crate::magi_operator::SLOTS_PER_SYNC_PERIOD;
 use crate::operator::{collect_update_inputs, network_mode_for, ProverSettings};
 use alloy::primitives::{Address, B256, U256};
 use alloy::sol_types::SolType;
@@ -152,7 +153,7 @@ async fn fetch_contract_state_at(
         }
     }
 
-    Ok(resp.data.and_then(|d| d.state).unwrap_or_default())
+    resp.data.and_then(|d| d.state).context("getStateByKeys: an answer without data")
 }
 
 async fn fetch_expected_elf_hash(cfg: &ElfPinConfig) -> Result<Option<String>> {
@@ -303,6 +304,13 @@ pub struct PendingRequest {
     pub counted: bool,
 }
 
+/// Whether the verifier at `stored_head` still takes the proof of a saved request.
+pub fn still_lands(p: &PendingRequest, stored_head: u64) -> bool {
+    p.head <= stored_head
+        && p.latest_block > stored_head
+        && p.head / SLOTS_PER_SYNC_PERIOD == stored_head / SLOTS_PER_SYNC_PERIOD
+}
+
 /// A10: whether receiving a resumed request's proof is a payment to count:
 /// once per request. A resume after the ledger recorded it (a failed submit, a
 /// restart) is not a new payment.
@@ -314,7 +322,11 @@ impl NetworkLimits {
     pub fn load_request(&self) -> Result<Option<PendingRequest>> {
         let Some(path) = &self.request_file else { return Ok(None) };
         match std::fs::read(path) {
-            Ok(b) => Ok(Some(serde_json::from_slice(&b).with_context(|| format!("{} is not a pending request", path.display()))?)),
+            // Unreadable (cut by a power loss): at worst one proof is paid twice.
+            // An error here stopped every step until somebody deleted the file.
+            Ok(b) => Ok(serde_json::from_slice(&b)
+                .map_err(|e| tracing::error!("{} is not a pending request, ignored: {e}", path.display()))
+                .ok()),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
             Err(e) => Err(e).with_context(|| format!("read {}", path.display())),
         }
@@ -434,11 +446,13 @@ impl MagiZkProver {
         // RP-10: a request this operator already paid for (it crashed or
         // restarted while waiting) is resumed, not requested again.
         if let Some(p) = self.limits.load_request()? {
-            if p.head != head {
-                info!("RP-10: dropping the saved request for slot {} (the verifier is at {head})", p.head);
+            // The verifier takes a proof from any slot of its head's committee period
+            // up to the head, so somebody else's shorter one does not void this one.
+            if !still_lands(&p, stored_head) {
+                info!("RP-10: dropping the saved request for slot {} -> {} (the verifier is at {stored_head})", p.head, p.latest_block);
                 self.limits.clear_request();
             } else {
-                info!("RP-10: resuming Prover Network request {} (slot {head} -> {})", p.request_id, p.latest_block);
+                info!("RP-10: resuming Prover Network request {} (slot {} -> {})", p.request_id, p.head, p.latest_block);
                 let proof = match self
                     .client
                     .wait_proof(p.request_id, Some(self.limits.proof_timeout), Some(self.limits.auction_timeout))
@@ -455,7 +469,7 @@ impl MagiZkProver {
                 }
                 self.limits.drop_request_on_err(check_outputs(
                     proof.public_values.as_slice(),
-                    head,
+                    p.head,
                     p.latest_block,
                     client.config.chain.genesis_root,
                     trusted_committee,

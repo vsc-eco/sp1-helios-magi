@@ -513,7 +513,11 @@ impl MagiOperator {
         let po = ProofOutputs::abi_decode(&pv).context("public values are not ProofOutputs")?;
         let tip: u64 = po.executionBlockNumber.try_into().context("execution block number")?;
         let new_head: u64 = po.newHead.try_into().context("beacon head")?;
-        ensure!(tip > st.last_height, "proven block {tip} is not above the stored tip {}", st.last_height);
+        if tip <= st.last_height {
+            // The verifier never takes it. Kept, it was resumed on every step.
+            self.prover.limits.clear_request();
+            bail!("proven block {tip} is not above the stored tip {}", st.last_height);
+        }
 
         // RP-9: only the proven block's header; the bot attests the others.
         let header = self.execution_rpc.header_by_number(tip).await?;
@@ -785,6 +789,18 @@ mod tests {
         assert!(l.drop_request_on_err::<()>(Err(anyhow::anyhow!("local verify failed"))).is_err());
         assert_eq!(l.load_request().unwrap(), None);
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_paid_proof_is_kept_while_it_still_lands() {
+        use crate::magi_prover::{still_lands, PendingRequest};
+        let p = PendingRequest { request_id: B256::repeat_byte(9), head: 8224, latest_block: 8544, counted: false };
+        assert!(still_lands(&p, 8224));
+        assert!(still_lands(&p, 8256)); // somebody's shorter proof landed first
+        assert!(!still_lands(&p, 8544)); // nothing new in it any more
+        assert!(!still_lands(&p, 8192)); // starts past the head
+        let over = PendingRequest { head: 16352, latest_block: 16448, ..p };
+        assert!(!still_lands(&over, 16384)); // the head is in the next period
     }
 
     #[test]
