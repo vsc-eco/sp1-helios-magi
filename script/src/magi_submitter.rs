@@ -304,7 +304,7 @@ async fn call_go_sidecar(
     // /proc/<pid>/environ (mode 0400). zk-tx-signer already supports the
     // ZK_TX_SIGNER_PRIVKEY env-var path via the review2 #122 fix; this
     // closes the caller side that still pinned the legacy argv form.
-    let output = tokio::process::Command::new("zk-tx-signer")
+    let signer = tokio::process::Command::new("zk-tx-signer")
         .env("ZK_TX_SIGNER_PRIVKEY", &config.private_key_hex)
         .args([
             &config.contract_id,
@@ -316,8 +316,11 @@ async fn call_go_sidecar(
             // private key intentionally NOT on argv — read from
             // ZK_TX_SIGNER_PRIVKEY in the signer.
         ])
-        .output()
-        .await?;
+        .kill_on_drop(true)
+        .output();
+    let output = tokio::time::timeout(HTTP_REQUEST_TIMEOUT, signer)
+        .await
+        .map_err(|_| anyhow::anyhow!("zk-tx-signer did not answer within {HTTP_REQUEST_TIMEOUT:?}"))??;
 
     if !output.status.success() {
         let stderr = String::from_utf8_lossy(&output.stderr);

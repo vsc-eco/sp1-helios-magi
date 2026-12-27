@@ -38,7 +38,7 @@ async fn main() -> Result<()> {
     let head = client.store.finalized_header.clone().beacon().slot;
     let committee = client.store.current_sync_committee.clone().tree_hash_root();
     let paid = std::sync::atomic::AtomicU64::new(0);
-    let proof = prover.prove_header_update(&client, head, committee, &paid).await?;
+    let proof = prover.prove_header_update(&client, head, head, committee, &paid).await?;
     if let Some(p) = proof {
         eprintln!(
             "TIME: {:.1}s PROOF: {}B PV: {}B",
